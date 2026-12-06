@@ -11,7 +11,7 @@ enum PrinterError: LocalizedError {
         case .bluetoothOff: return "Le Bluetooth est désactivé."
         case .bluetoothDenied: return "C80 Print n'a pas accès au Bluetooth. Autorise-le dans Réglages > C80 Print."
         case .bluetoothUnavailable: return "Bluetooth indisponible sur cet appareil."
-        case .notFound: return "Imprimante introuvable. Vérifie qu'elle est allumée et que SharpFox n'y est pas connectée."
+        case .notFound: return "Imprimante introuvable. Vérifie qu'elle est allumée et que l'app du fabricant n'y est pas connectée."
         case .connectionFailed: return "Connexion à l'imprimante impossible."
         case .disconnected: return "L'imprimante s'est déconnectée."
         case .coverOpen: return "Le capot de l'imprimante est ouvert."
@@ -21,7 +21,7 @@ enum PrinterError: LocalizedError {
     }
 }
 
-/// BLE client for the C80. Data goes to FF02, replies come on FF01 and FF03 grants one credit per packet.
+/// BLE client for the C80 and its siblings (`PrinterModel`). Data goes to FF02, replies come on FF01 and FF03 grants one credit per packet.
 @MainActor
 final class C80Printer: NSObject, ObservableObject {
     enum Phase: Equatable {
@@ -37,16 +37,16 @@ final class C80Printer: NSObject, ObservableObject {
     @Published private(set) var printerName: String?
     @Published private(set) var battery: Int?
 
-    static let namePrefix = "C80_"
-    private static let advertisedService = CBUUID(string: "18F0")
     private static let service = CBUUID(string: "FF00")
     private static let replyUUID = CBUUID(string: "FF01")
     private static let dataUUID = CBUUID(string: "FF02")
     private static let creditUUID = CBUUID(string: "FF03")
     private static let savedIDKey = "printerIdentifier"
+    private static let savedModelKey = "printerModel"
 
     private var central: CBCentralManager?
     private var peripheral: CBPeripheral?
+    private var model = PrinterModel.c80
     private var dataChar: CBCharacteristic?
     private var credits = 0
     private var packetSize = 20
@@ -80,7 +80,7 @@ final class C80Printer: NSObject, ObservableObject {
 
             for (index, page) in pages.enumerated() {
                 phase = .printing(page: index + 1, of: pages.count, progress: 0)
-                try await send(C80Job.bytes(for: page, darkness: darkness)) { [weak self] p in
+                try await send(C80Job.bytes(for: page, darkness: darkness, model: model)) { [weak self] p in
                     self?.phase = .printing(page: index + 1, of: pages.count, progress: p)
                 }
             }
@@ -120,6 +120,7 @@ final class C80Printer: NSObject, ObservableObject {
             central.cancelPeripheralConnection(target)
         }
         UserDefaults.standard.set(target.identifier.uuidString, forKey: Self.savedIDKey)
+        UserDefaults.standard.set(model.id, forKey: Self.savedModelKey)
 
         credits = 0
         packetSize = 244
@@ -134,10 +135,15 @@ final class C80Printer: NSObject, ObservableObject {
     private func findPeripheral(_ central: CBCentralManager) async throws -> CBPeripheral {
         if let saved = UserDefaults.standard.string(forKey: Self.savedIDKey).flatMap(UUID.init(uuidString:)),
            let known = central.retrievePeripherals(withIdentifiers: [saved]).first {
+            // A retrieved peripheral may have no name yet; installs from before PrinterModel saved no model: C80.
+            model = PrinterModel.withID(UserDefaults.standard.string(forKey: Self.savedModelKey))
+                ?? known.name.flatMap(PrinterModel.matching(name:)) ?? .c80
             return known
         }
         return try await withTimeout(12, error: PrinterError.notFound, slot: \.scanWaiter) {
-            central.scanForPeripherals(withServices: [Self.advertisedService])
+            // No service filter: the C80 advertises 18F0, but what the other models advertise is unknown.
+            // didDiscover keeps only names matching a PrinterModel.
+            central.scanForPeripherals(withServices: nil)
         } cancel: {
             central.stopScan()
         }
@@ -298,7 +304,8 @@ extension C80Printer: CBCentralManagerDelegate, CBPeripheralDelegate {
                                     advertisementData: [String: Any], rssi RSSI: NSNumber) {
         let name = (advertisementData[CBAdvertisementDataLocalNameKey] as? String) ?? peripheral.name ?? ""
         MainActor.assumeIsolated {
-            guard name.hasPrefix(Self.namePrefix), let waiter = scanWaiter.take() else { return }
+            guard let found = PrinterModel.matching(name: name), let waiter = scanWaiter.take() else { return }
+            model = found
             central.stopScan()
             waiter.resume(returning: peripheral)
         }
