@@ -109,12 +109,24 @@ final class C80Printer: NSObject, ObservableObject {
             try await withTimeout(5, error: PrinterError.bluetoothUnavailable, slot: \.stateWaiter) {}
         }
 
-        let target = try await findPeripheral(central)
+        if let known = savedPeripheral(central) {
+            do {
+                try await open(known, central: central, connectTimeout: 4)
+                return
+            } catch PrinterError.connectionFailed {
+                // Saved printer off or out of range: look for any printer that is on.
+                disconnect()
+            }
+        }
+        try await open(try await scan(central), central: central, connectTimeout: 10)
+    }
+
+    private func open(_ target: CBPeripheral, central: CBCentralManager, connectTimeout: Double) async throws {
         peripheral = target
         target.delegate = self
         printerName = target.name
 
-        try await withTimeout(10, error: PrinterError.connectionFailed, slot: \.connectWaiter) {
+        try await withTimeout(connectTimeout, error: PrinterError.connectionFailed, slot: \.connectWaiter) {
             central.connect(target)
         } cancel: {
             central.cancelPeripheralConnection(target)
@@ -132,15 +144,18 @@ final class C80Printer: NSObject, ObservableObject {
         packetSize = min(packetSize, target.maximumWriteValueLength(for: .withoutResponse))
     }
 
-    private func findPeripheral(_ central: CBCentralManager) async throws -> CBPeripheral {
-        if let saved = UserDefaults.standard.string(forKey: Self.savedIDKey).flatMap(UUID.init(uuidString:)),
-           let known = central.retrievePeripherals(withIdentifiers: [saved]).first {
-            // A retrieved peripheral may have no name yet; installs from before PrinterModel saved no model: C80.
-            model = PrinterModel.withID(UserDefaults.standard.string(forKey: Self.savedModelKey))
-                ?? known.name.flatMap(PrinterModel.matching(name:)) ?? .c80
-            return known
-        }
-        return try await withTimeout(12, error: PrinterError.notFound, slot: \.scanWaiter) {
+    private func savedPeripheral(_ central: CBCentralManager) -> CBPeripheral? {
+        guard let saved = UserDefaults.standard.string(forKey: Self.savedIDKey).flatMap(UUID.init(uuidString:)),
+              let known = central.retrievePeripherals(withIdentifiers: [saved]).first
+        else { return nil }
+        // A retrieved peripheral may have no name yet; installs from before PrinterModel saved no model: C80.
+        model = PrinterModel.withID(UserDefaults.standard.string(forKey: Self.savedModelKey))
+            ?? known.name.flatMap(PrinterModel.matching(name:)) ?? .c80
+        return known
+    }
+
+    private func scan(_ central: CBCentralManager) async throws -> CBPeripheral {
+        try await withTimeout(12, error: PrinterError.notFound, slot: \.scanWaiter) {
             // No service filter: the C80 advertises 18F0, but what the other models advertise is unknown.
             // didDiscover keeps only names matching a PrinterModel.
             central.scanForPeripherals(withServices: nil)
