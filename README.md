@@ -57,9 +57,9 @@ The protocol comes from the reverse-engineering notes of [BrentIO/a80-airprint-b
 | Printer | Status |
 |---|---|
 | C80 | Tested with Vinted and Leboncoin shipping labels, from iPhone and Mac |
-| D80 (ByteCintia, GENAI, Luck Jingle) | Detected, printing from the app not tested yet |
+| D80 (ByteCintia, GENAI, Luck Jingle) | Tested on a DYD80 (firmware V1.5.2) from iPhone |
 | A80 | Detected, untested |
 
-The D80 is made by another manufacturer (Xiamen Lujiang) and ends a job with `10 FF F1 45`. Its Bluetooth name and service match the C80, and the C80 print width fits on its paper, but its top offset and tear bar distance are unknown, so it uses the C80 values. The models and their differences are in `PrinterModel` (`Shared/C80Job.swift`).
+The D80 is made by another manufacturer (Xiamen Lujiang) and ends a job with `10 FF F1 45`. Its Bluetooth name and service match the C80, and it uses the C80 print width, top offset and tear bar distance, which were checked on a real D80. The models and their differences are in `PrinterModel` (`Shared/C80Job.swift`).
 
 Not affiliated with ByteCintia, SharpFox or the printer manufacturer.
